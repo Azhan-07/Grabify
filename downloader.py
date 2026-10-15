@@ -5,7 +5,16 @@ import traceback
 
 import yt_dlp
 
-from config import DOWNLOAD_FOLDER, MUSIC_FOLDER, COOKIES_FILE, SERVERLESS, get_ffmpeg_path
+from config import (
+    DOWNLOAD_FOLDER,
+    MUSIC_FOLDER,
+    COOKIES_FILE,
+    SERVERLESS,
+    BROWSER_COOKIES,
+    get_ffmpeg_path,
+    detect_platform,
+    platform_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,38 +34,104 @@ YT_EXTRACTOR_ARGS = {
 }
 
 BOT_DETECTION_ERRORS = [
-    "Sign in to confirm",
-    "bot",
+    "sign in to confirm",
+    "not a bot",
     "unusual traffic",
     "verify you are human",
     "captcha",
-    "HTTP Error 403",
-    "unable to download",
+]
+
+LOGIN_REQUIRED_ERRORS = [
+    "login required",
+    "login needed",
+    "empty media response",
+    "rate-limit reached",
+    "requested content is not available",
+    "you must log in",
+    "please log in",
+    "not logged in",
+    "check if this post is accessible",
+    "this content isn't available",
+    "authentication is required",
+]
+
+ACCESS_BLOCK_ERRORS = [
+    "http error 403",
     "forbidden",
     "too many requests",
+    "rate limit",
+    "access denied",
+    "unable to download",
+]
+
+EXTRACTOR_BROKEN_ERRORS = [
+    "cannot parse data",
+    "no video formats found",
+    "failed to parse",
+    "unable to extract",
 ]
 
 
-def _is_bot_detection(error_msg):
+def _match_any(error_msg, phrases):
     if not error_msg:
         return False
     lower = error_msg.lower()
-    return any(phrase in lower for phrase in BOT_DETECTION_ERRORS)
+    return any(phrase in lower for phrase in phrases)
 
 
-def _get_error_message(exc):
-    msg = str(exc)
-    if _is_bot_detection(msg):
-        if SERVERLESS:
-            return (
-                "YouTube is blocking automated downloads from this server's cloud IP. "
-                "Add your browser cookies to the GRABIFY_COOKIES environment variable "
-                "(Settings > Environment Variables) to enable YouTube downloads."
-            )
+def _is_bot_detection(error_msg):
+    return _match_any(error_msg, BOT_DETECTION_ERRORS)
+
+
+def _is_login_required(error_msg):
+    return _match_any(error_msg, LOGIN_REQUIRED_ERRORS)
+
+
+def _is_access_blocked(error_msg):
+    return _match_any(error_msg, ACCESS_BLOCK_ERRORS)
+
+
+def _is_extractor_broken(error_msg):
+    return _match_any(error_msg, EXTRACTOR_BROKEN_ERRORS)
+
+
+def _cookies_hint(platform):
+    if SERVERLESS:
         return (
-            "YouTube is blocking automated downloads (bot detection). "
-            "Try placing a cookies.txt file in the project root, or "
-            "export cookies from your browser and save as cookies.txt."
+            "Add your browser cookies to the GRABIFY_COOKIES environment variable "
+            f"(Settings > Environment Variables) to enable {platform} downloads."
+        )
+    return (
+        "Export your browser cookies (Netscape format) while logged in and save them as "
+        "cookies.txt in the project root, or set GRABIFY_BROWSER_COOKIES=chrome "
+        "(or edge/firefox) to reuse your browser session automatically."
+    )
+
+
+def _get_error_message(exc, platform=""):
+    msg = str(exc)
+    label = platform_label(platform)
+
+    if _is_bot_detection(msg):
+        return (
+            f"{label} is blocking automated downloads (bot detection). "
+            + _cookies_hint(platform)
+        )
+    if _is_login_required(msg):
+        return (
+            f"{label} requires a logged-in session for this video. "
+            + _cookies_hint(platform)
+        )
+    if _is_access_blocked(msg):
+        return (
+            f"{label} denied access to this video (it may be restricted or "
+            f"rate-limited from this network). " + _cookies_hint(platform)
+        )
+    if _is_extractor_broken(msg):
+        return (
+            f"{label}'s page layout may have changed or this post requires a "
+            f"logged-in session. Update yt-dlp (pip install -U yt-dlp) and retry; "
+            + _cookies_hint(platform)
         )
     if "Video unavailable" in msg or "Private video" in msg:
         return "This video is unavailable or private."
@@ -65,6 +140,22 @@ def _get_error_message(exc):
     if " Unsupported URL" in msg:
         return "This URL is not supported."
     return "An error occurred while processing your request. Please try again."
+
+
+def get_error_message(exc, url=""):
+    """User-facing error message for an exception raised while handling ``url``."""
+    return _get_error_message(exc, detect_platform(url))
+
+
+def _apply_cookies(opts):
+    """Attach cookies to yt-dlp options: cookies.txt if present, else the
+    configured browser session (GRABIFY_BROWSER_COOKIES), if any."""
+    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
+        opts["cookiefile"] = COOKIES_FILE
+        logger.info("Using cookies from %s", COOKIES_FILE)
+    elif BROWSER_COOKIES:
+        opts["cookiesfrombrowser"] = (BROWSER_COOKIES,)
+        logger.info("Using cookies from browser: %s", BROWSER_COOKIES)
 
 
 def _build_ydl_opts(url, quality, download_id, audio_only=False, audio_bitrate=128, outdir=None):
@@ -76,6 +167,8 @@ def _build_ydl_opts(url, quality, download_id, audio_only=False, audio_bitrate=1
     else:
         video_dir = DOWNLOAD_FOLDER
         music_dir = MUSIC_FOLDER
+
+    is_youtube = detect_platform(url) == "youtube"
 
     if audio_only:
         format_code = "bestaudio/best"
@@ -89,10 +182,23 @@ def _build_ydl_opts(url, quality, download_id, audio_only=False, audio_bitrate=1
         ]
     else:
         if quality == "best":
-            format_code = "bestvideo+bestaudio/best"
+            if is_youtube:
+                format_code = "bestvideo+bestaudio/best"
+            else:
+                # Facebook/Instagram usually serve progressive MP4s without
+                # height metadata; prefer those over forced stream merging.
+                format_code = "bestvideo+bestaudio/best[ext=mp4]/best"
         else:
             quality_num = quality.replace("p", "")
-            format_code = f"bestvideo[height<={quality_num}]+bestaudio/best"
+            if is_youtube:
+                format_code = f"bestvideo[height<={quality_num}]+bestaudio/best"
+            else:
+                format_code = (
+                    f"bestvideo[height<={quality_num}]+bestaudio/"
+                    f"best[height<={quality_num}][ext=mp4]/"
+                    f"best[height<={quality_num}]/"
+                    f"best[ext=mp4]/best"
+                )
         outtmpl = os.path.join(video_dir, "%(title)s.%(ext)s")
         postprocessors = []
 
@@ -113,9 +219,7 @@ def _build_ydl_opts(url, quality, download_id, audio_only=False, audio_bitrate=1
         "extractor_args": YT_EXTRACTOR_ARGS,
     }
 
-    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
-        opts["cookiefile"] = COOKIES_FILE
-        logger.info("Using cookies from %s", COOKIES_FILE)
+    _apply_cookies(opts)
 
     ffmpeg_path = get_ffmpeg_path()
     if ffmpeg_path:
@@ -124,6 +228,19 @@ def _build_ydl_opts(url, quality, download_id, audio_only=False, audio_bitrate=1
     else:
         logger.warning("ffmpeg not found - MP3 extraction and stream merging will be unavailable")
 
+    return opts
+
+
+def build_info_opts():
+    """yt-dlp options for metadata-only extraction (cookies included)."""
+    opts = {
+        "quiet": True,
+        "skip_download": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "extractor_args": YT_EXTRACTOR_ARGS,
+    }
+    _apply_cookies(opts)
     return opts
 
 
@@ -214,7 +331,7 @@ class DownloadHandler:
                     continue
                 break
 
-        error_msg = _get_error_message(last_error)
+        error_msg = _get_error_message(last_error, detect_platform(url))
         download_complete[download_id] = {
             "success": False,
             "error": error_msg,
@@ -284,7 +401,7 @@ def download_file_sync(url, quality, audio_only=False, audio_bitrate=128, outdir
                 continue
             break
 
-    raise DownloadError(_get_error_message(last_error))
+    raise DownloadError(_get_error_message(last_error, detect_platform(url)))
 
 
 def cleanup_old_downloads():

@@ -58,6 +58,94 @@ def _resolve_cookies_file():
 
 COOKIES_FILE = _resolve_cookies_file()
 
+SUPPORTED_BROWSERS = {
+    "brave",
+    "chrome",
+    "chromium",
+    "edge",
+    "firefox",
+    "opera",
+    "safari",
+    "vivaldi",
+    "whale",
+}
+
+
+def _resolve_browser_cookies():
+    """Return a browser name for yt-dlp's cookies-from-browser, or None.
+
+    Desktop/local mode only: set ``GRABIFY_BROWSER_COOKIES`` to a browser
+    name (e.g. ``chrome``) and yt-dlp will reuse that browser's logged-in
+    session cookies, which is required for Instagram and many Facebook posts.
+    Ignored in serverless mode (no access to the browser's cookie store).
+    """
+    if SERVERLESS:
+        return None
+    value = os.environ.get("GRABIFY_BROWSER_COOKIES", "").strip().lower()
+    return value if value in SUPPORTED_BROWSERS else None
+
+
+BROWSER_COOKIES = _resolve_browser_cookies()
+
+PLATFORM_NAMES = {
+    "youtube": "YouTube",
+    "instagram": "Instagram",
+    "facebook": "Facebook",
+    "tiktok": "TikTok",
+    "twitter": "X (Twitter)",
+    "reddit": "Reddit",
+    "pinterest": "Pinterest",
+    "vimeo": "Vimeo",
+    "dailymotion": "Dailymotion",
+    "twitch": "Twitch",
+    "linkedin": "LinkedIn",
+    "snapchat": "Snapchat",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+    "rumble": "Rumble",
+    "bitchute": "BitChute",
+}
+
+_URL_PLATFORM_HINTS = {
+    "youtube.com": "youtube",
+    "youtu.be": "youtube",
+    "instagram.com": "instagram",
+    "facebook.com": "facebook",
+    "fb.watch": "facebook",
+    "fb.com": "facebook",
+    "tiktok.com": "tiktok",
+    "twitter.com": "twitter",
+    "x.com": "twitter",
+    "reddit.com": "reddit",
+    "pinterest.": "pinterest",
+    "vimeo.com": "vimeo",
+    "dailymotion.com": "dailymotion",
+    "twitch.tv": "twitch",
+    "linkedin.com": "linkedin",
+    "snapchat.com": "snapchat",
+    "whatsapp.com": "whatsapp",
+    "t.me": "telegram",
+    "telegram.": "telegram",
+    "rumble.com": "rumble",
+    "bitchute.com": "bitchute",
+}
+
+
+def detect_platform(url):
+    """Best-effort platform key (e.g. ``instagram``) from a URL."""
+    if not url or not isinstance(url, str):
+        return ""
+    lower = url.lower()
+    for hint, key in _URL_PLATFORM_HINTS.items():
+        if hint in lower:
+            return key
+    return ""
+
+
+def platform_label(key):
+    """Human-readable platform name for a platform key."""
+    return PLATFORM_NAMES.get(key, "This platform")
+
 
 def get_ffmpeg_path():
     """Return a usable ffmpeg/avconv binary path or None.

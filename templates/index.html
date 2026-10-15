@@ -910,7 +910,7 @@
                 if (!data.success || data.error) {
                     var errMsg = data.error || 'Failed to fetch video info.';
                     if (response.status === 403) {
-                        showToast('YouTube requires authentication. Place a cookies.txt file in the project folder.', 'warning', 6000);
+                        showToast(errMsg, 'warning', 7000);
                     } else {
                         showToast(errMsg, 'error');
                     }

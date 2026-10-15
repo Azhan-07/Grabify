@@ -11,7 +11,17 @@ from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
-from config import ProductionConfig, format_duration, format_number, is_valid_url, SERVERLESS, DOWNLOAD_FOLDER, MUSIC_FOLDER
+from config import (
+    ProductionConfig,
+    format_duration,
+    format_number,
+    is_valid_url,
+    SERVERLESS,
+    DOWNLOAD_FOLDER,
+    MUSIC_FOLDER,
+    PLATFORM_NAMES,
+    detect_platform,
+)
 from downloader import (
     DownloadHandler,
     DownloadError,
@@ -20,7 +30,11 @@ from downloader import (
     active_downloads,
     cleanup_old_downloads,
     download_file_sync,
-    YT_EXTRACTOR_ARGS,
+    build_info_opts,
+    get_error_message,
+    _is_bot_detection,
+    _is_login_required,
+    _is_access_blocked,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,42 +76,23 @@ def get_video_info():
     try:
         import yt_dlp
 
-        ydl_opts = {
-            "quiet": True,
-            "skip_download": True,
-            "no_warnings": True,
-            "extractor_args": YT_EXTRACTOR_ARGS,
-        }
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(build_info_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
 
             if info is None:
                 return jsonify({"success": False, "error": "Could not retrieve video information. The video may be private or unavailable."}), 404
 
             platform = info.get("extractor", "Unknown")
-            platform_map = {
-                "youtube": "YouTube",
-                "instagram": "Instagram",
-                "facebook": "Facebook",
-                "tiktok": "TikTok",
-                "twitter": "X (Twitter)",
-                "reddit": "Reddit",
-                "pinterest": "Pinterest",
-                "vimeo": "Vimeo",
-                "dailymotion": "Dailymotion",
-                "twitch": "Twitch",
-                "linkedin": "LinkedIn",
-                "snapchat": "Snapchat",
-                "whatsapp": "WhatsApp",
-                "telegram": "Telegram",
-                "rumble": "Rumble",
-                "bitchute": "BitChute",
-            }
-            for key, value in platform_map.items():
-                if key in platform.lower():
-                    platform = value
-                    break
+            if not platform or platform.lower() == "unknown":
+                key = detect_platform(url)
+                platform = PLATFORM_NAMES.get(key, "Unknown")
+            else:
+                matched = platform
+                for key, value in PLATFORM_NAMES.items():
+                    if key in platform.lower():
+                        matched = value
+                        break
+                platform = matched
 
             response_data = {
                 "success": True,
@@ -115,18 +110,10 @@ def get_video_info():
 
     except Exception as e:
         logger.error("Error fetching video info: %s\n%s", str(e), traceback.format_exc())
-        error_msg = str(e)
-        if "Sign in to confirm" in error_msg or "bot" in error_msg.lower() or "HTTP Error 403" in error_msg:
-            if SERVERLESS:
-                return jsonify({
-                    "success": False,
-                    "error": "YouTube is blocking this server's cloud IP. Add your browser cookies to the GRABIFY_COOKIES environment variable to enable YouTube.",
-                }), 403
-            return jsonify({
-                "success": False,
-                "error": "YouTube is blocking automated access (bot detection). Please try again later or provide a cookies.txt file.",
-            }), 403
-        return jsonify({"success": False, "error": "Failed to fetch video information. Please check the URL and try again."}), 500
+        error_msg = get_error_message(e, url)
+        if _is_bot_detection(str(e)) or _is_login_required(str(e)) or _is_access_blocked(str(e)):
+            return jsonify({"success": False, "error": error_msg}), 403
+        return jsonify({"success": False, "error": error_msg}), 500
 
 
 @app.route("/api/download", methods=["POST"])

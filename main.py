@@ -32,6 +32,15 @@ def main():
         print("Warning: FFmpeg not found on PATH. Audio extraction (MP3) will fail.")
         print("Install FFmpeg from: https://ffmpeg.org/download.html")
 
+    from config import COOKIES_FILE, BROWSER_COOKIES
+
+    if not COOKIES_FILE and not BROWSER_COOKIES:
+        print("Tip: Instagram and many Facebook videos require a logged-in session.")
+        print("     Set GRABIFY_BROWSER_COOKIES=chrome (or edge/firefox) to reuse your")
+        print("     browser login automatically, or place a cookies.txt file in the")
+        print("     project root (export it while logged in, Netscape format).")
+        print("     Also keep yt-dlp updated: pip install -U yt-dlp")
+
     for package in ["waitress", "flask-limiter"]:
         if not ensure_package(package):
             print(f"Installing {package}...")
